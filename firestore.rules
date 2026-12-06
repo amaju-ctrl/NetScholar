@@ -1,0 +1,189 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny everything not explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- helpers ----------
+    function isSignedIn() { return request.auth != null; }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'michealadashu2021@gmail.com';
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 30 && id.matches('^[a-z0-9_\\.]+$');
+    }
+
+    // institutionId is a dynamic slug like "nigeria-taraba-state-university-jalingo-tsuj"
+    function isValidSlug(s) {
+      return s is string && s.size() >= 3 && s.size() <= 120 && s.matches('^[a-z0-9\\-]+$');
+    }
+
+    function isValidLevel(l) { return l in ['100', '200', '300', '400', '500', 'PG', 'Alumni']; }
+
+    function isNotSuspended() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended != true;
+    }
+
+    function isValidInterests(list) {
+      return list is list && list.size() <= 10;
+    }
+
+    // ---------- validators ----------
+    function isValidUser(data, uid) {
+      return data.userId is string && data.userId == uid &&
+             data.username is string && isValidUsernameKey(data.username) &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             data.email is string && data.email.size() <= 120 &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+             data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 120 &&
+             isValidSlug(data.institutionId) &&
+             data.faculty is string && data.faculty.size() >= 2 && data.faculty.size() <= 100 &&
+             data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+             data.yearOfAdmission is string && data.yearOfAdmission.size() == 4 &&
+             data.level is string && isValidLevel(data.level) &&
+             data.studentVerified is bool &&
+             data.contributorGranted is bool &&
+             data.suspended is bool &&
+             data.role is string && data.role in ['student', 'admin'] &&
+             data.adminAccount is bool &&
+             data.acceptedTerms is bool && data.acceptedTerms == true &&
+             data.totalUploads is int && data.totalUploads >= 0 &&
+             isValidInterests(data.interests) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicProfile(data, uid) {
+      return data.userId is string && data.userId == uid &&
+             data.username is string && isValidUsernameKey(data.username) &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+             data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 120 &&
+             isValidSlug(data.institutionId) &&
+             data.faculty is string && data.faculty.size() >= 2 && data.faculty.size() <= 100 &&
+             data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+             data.yearOfAdmission is string && data.yearOfAdmission.size() == 4 &&
+             data.level is string && isValidLevel(data.level) &&
+             data.studentVerified is bool &&
+             data.contributorGranted is bool &&
+             data.suspended is bool &&
+             data.totalUploads is int && data.totalUploads >= 0 &&
+             isValidInterests(data.interests) &&
+             data.followersCount is int && data.followersCount >= 0 &&
+             data.followingCount is int && data.followingCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFeedback(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             isValidSlug(data.institutionId) &&
+             data.category is string && data.category in ['Bug Report', 'Feature Request', 'Content Issue', 'General'] &&
+             data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+             data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // ---------- 1. usernames registry ----------
+    match /usernames/{usernameKey} {
+      allow get: if isSignedIn() && isValidUsernameKey(usernameKey);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidUsernameKey(usernameKey) &&
+                       incoming().keys().hasAll(['userId', 'username', 'institutionId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'institutionId', 'createdAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().username == usernameKey &&
+                       isValidSlug(incoming().institutionId) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if (isSignedIn() && existing().userId == request.auth.uid) || isAdmin();
+    }
+
+    // ---------- 2. private user profiles ----------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() && isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'username', 'fullName', 'email', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'role', 'adminAccount', 'acceptedTerms', 'totalUploads', 'interests', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'fullName', 'email', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'role', 'adminAccount', 'acceptedTerms', 'totalUploads', 'interests', 'createdAt', 'updatedAt']) &&
+                       incoming().totalUploads == 0 &&
+                       incoming().suspended == false &&
+                       incoming().contributorGranted == false &&
+                       incoming().role == 'student' &&
+                       incoming().adminAccount == false &&
+                       isValidUser(incoming(), userId);
+
+      allow update: if isSignedIn() && isValidId(userId) &&
+                       isValidUser(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (request.auth.uid == userId &&
+                          existing().suspended == false &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'interests', 'updatedAt']))
+                       );
+
+      allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+    }
+
+    // ---------- 3. public profiles (no email) ----------
+    match /public_profiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'username', 'fullName', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'totalUploads', 'interests', 'followersCount', 'followingCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'fullName', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'totalUploads', 'interests', 'followersCount', 'followingCount', 'createdAt', 'updatedAt']) &&
+                       incoming().totalUploads == 0 &&
+                       incoming().suspended == false &&
+                       incoming().contributorGranted == false &&
+                       incoming().followersCount == 0 &&
+                       incoming().followingCount == 0 &&
+                       isValidPublicProfile(incoming(), userId);
+
+      // Phase 1 will add the follow-counter clause (another user may change only followersCount/followingCount by +/-1).
+      allow update: if isSignedIn() && isValidId(userId) &&
+                       isValidPublicProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (request.auth.uid == userId &&
+                          existing().suspended == false &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'interests', 'updatedAt']))
+                       );
+
+      allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+    }
+
+    // ---------- 4. feedback ----------
+    match /feedback/{feedbackId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(feedbackId) && isNotSuspended() &&
+                       incoming().keys().hasAll(['userId', 'institutionId', 'category', 'subject', 'message', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'institutionId', 'category', 'subject', 'message', 'createdAt']) &&
+                       isValidFeedback(incoming());
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+  }
+}

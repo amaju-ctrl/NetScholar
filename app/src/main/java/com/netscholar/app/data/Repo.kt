@@ -1,0 +1,191 @@
+package com.netscholar.app.data
+
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.netscholar.app.config.AuthorConfig
+import kotlinx.coroutines.tasks.await
+
+val LEVELS = listOf("100", "200", "300", "400", "500", "PG", "Alumni")
+val FEEDBACK_CATEGORIES = listOf("Bug Report", "Feature Request", "Content Issue", "General")
+
+data class Profile(
+    val userId: String,
+    val username: String,
+    val fullName: String,
+    val email: String,
+    val country: String,
+    val institutionName: String,
+    val institutionId: String,
+    val faculty: String,
+    val department: String,
+    val yearOfAdmission: String,
+    val level: String,
+    val studentVerified: Boolean,
+    val contributorGranted: Boolean,
+    val suspended: Boolean,
+    val totalUploads: Long,
+    val interests: List<String>,
+    val followersCount: Long,
+    val followingCount: Long
+)
+
+data class Draft(
+    val fullName: String,
+    val username: String,
+    val country: String,
+    val institution: String,
+    val faculty: String,
+    val department: String,
+    val level: String,
+    val year: String
+)
+
+object Repo {
+    val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
+    val db: FirebaseFirestore get() = FirebaseFirestore.getInstance()
+
+    fun isAdmin(): Boolean {
+        val u = auth.currentUser ?: return false
+        return u.email.equals(AuthorConfig.ADMIN_EMAIL, ignoreCase = true) && u.isEmailVerified
+    }
+
+    /** "Nigeria" + "Taraba State University" -> "nigeria-taraba-state-university" (matches the rules' slug pattern). */
+    fun institutionId(country: String, institution: String): String {
+        val raw = "$country $institution".lowercase()
+        val slug = raw.map { if (it in 'a'..'z' || it in '0'..'9') it else '-' }
+            .joinToString("")
+            .replace(Regex("-+"), "-")
+            .trim('-')
+        return slug.take(110).trim('-')
+    }
+
+    suspend fun usernameTaken(username: String): Boolean =
+        db.collection("usernames").document(username).get().await().exists()
+
+    suspend fun loadProfile(uid: String): Profile? {
+        val snap = db.collection("users").document(uid).get().await()
+        if (!snap.exists()) return null
+        val pub = db.collection("public_profiles").document(uid).get().await()
+        return snap.toProfile(pub.getLong("followersCount") ?: 0L, pub.getLong("followingCount") ?: 0L)
+    }
+
+    /** One batch: users + public_profiles + usernames. Keys must match firestore.rules exactly. */
+    suspend fun createProfile(user: FirebaseUser, d: Draft): Profile {
+        val uid = user.uid
+        val inst = institutionId(d.country, d.institution)
+        val now = FieldValue.serverTimestamp()
+
+        val userDoc = mapOf(
+            "userId" to uid,
+            "username" to d.username,
+            "fullName" to d.fullName,
+            "email" to (user.email ?: ""),
+            "country" to d.country,
+            "institutionName" to d.institution,
+            "institutionId" to inst,
+            "faculty" to d.faculty,
+            "department" to d.department,
+            "yearOfAdmission" to d.year,
+            "level" to d.level,
+            "studentVerified" to true,
+            "contributorGranted" to false,
+            "suspended" to false,
+            "role" to "student",
+            "adminAccount" to false,
+            "acceptedTerms" to true,
+            "totalUploads" to 0L,
+            "interests" to emptyList<String>(),
+            "createdAt" to now,
+            "updatedAt" to now
+        )
+        val publicDoc = mapOf(
+            "userId" to uid,
+            "username" to d.username,
+            "fullName" to d.fullName,
+            "country" to d.country,
+            "institutionName" to d.institution,
+            "institutionId" to inst,
+            "faculty" to d.faculty,
+            "department" to d.department,
+            "yearOfAdmission" to d.year,
+            "level" to d.level,
+            "studentVerified" to true,
+            "contributorGranted" to false,
+            "suspended" to false,
+            "totalUploads" to 0L,
+            "interests" to emptyList<String>(),
+            "followersCount" to 0L,
+            "followingCount" to 0L,
+            "createdAt" to now,
+            "updatedAt" to now
+        )
+        val nameDoc = mapOf(
+            "userId" to uid,
+            "username" to d.username,
+            "institutionId" to inst,
+            "createdAt" to now
+        )
+
+        val batch = db.batch()
+        batch.set(db.collection("users").document(uid), userDoc)
+        batch.set(db.collection("public_profiles").document(uid), publicDoc)
+        batch.set(db.collection("usernames").document(d.username), nameDoc)
+        batch.commit().await()
+
+        return Profile(
+            userId = uid, username = d.username, fullName = d.fullName, email = user.email ?: "",
+            country = d.country, institutionName = d.institution, institutionId = inst,
+            faculty = d.faculty, department = d.department, yearOfAdmission = d.year, level = d.level,
+            studentVerified = true, contributorGranted = false, suspended = false, totalUploads = 0L,
+            interests = emptyList(), followersCount = 0L, followingCount = 0L
+        )
+    }
+
+    suspend fun submitFeedback(p: Profile, category: String, subject: String, message: String) {
+        val doc = mapOf(
+            "userId" to p.userId,
+            "institutionId" to p.institutionId,
+            "category" to category,
+            "subject" to subject,
+            "message" to message,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("feedback").add(doc).await()
+    }
+
+    fun friendly(e: Throwable): String {
+        val m = e.message.orEmpty()
+        return when {
+            m.contains("PERMISSION_DENIED", true) ->
+                "Permission denied by Firestore rules. Make sure firestore.rules is published, then try again."
+            m.contains("UNAVAILABLE", true) || m.contains("network", true) || m.contains("offline", true) ->
+                "No internet connection. Please check your network and try again."
+            m.isBlank() -> "Something went wrong. Please try again."
+            else -> m
+        }
+    }
+}
+
+private fun DocumentSnapshot.toProfile(followers: Long, following: Long) = Profile(
+    userId = getString("userId") ?: id,
+    username = getString("username").orEmpty(),
+    fullName = getString("fullName").orEmpty(),
+    email = getString("email").orEmpty(),
+    country = getString("country").orEmpty(),
+    institutionName = getString("institutionName").orEmpty(),
+    institutionId = getString("institutionId").orEmpty(),
+    faculty = getString("faculty").orEmpty(),
+    department = getString("department").orEmpty(),
+    yearOfAdmission = getString("yearOfAdmission").orEmpty(),
+    level = getString("level").orEmpty(),
+    studentVerified = getBoolean("studentVerified") ?: false,
+    contributorGranted = getBoolean("contributorGranted") ?: false,
+    suspended = getBoolean("suspended") ?: false,
+    totalUploads = getLong("totalUploads") ?: 0L,
+    interests = (get("interests") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+    followersCount = followers,
+    followingCount = following
+)
