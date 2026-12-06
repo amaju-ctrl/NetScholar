@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "745857871164",
+    "project_id": "netscholar-76c28",
+    "storage_bucket": "netscholar-76c28.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:745857871164:android:ba1275a42b7f56e87b8239",
+        "android_client_info": {
+          "package_name": "com.netscholar.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "745857871164-e1li1dk1oiklc0500oqsvigrtscqt7qr.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.netscholar.app",
+            "certificate_hash": "24789218406732ca08cfe0448c1de33489c1659a"
+          }
+        },
+        {
+          "client_id": "745857871164-lv477jckulhjs94c6imj1i102qkjoqrl.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyASNn18rXcGMSLMIXFWM47_DLIuVoM9s8c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "745857871164-lv477jckulhjs94c6imj1i102qkjoqrl.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
