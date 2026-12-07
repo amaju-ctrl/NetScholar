@@ -1,0 +1,90 @@
+name: Build NetScholar Debug APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Restore google-services.json (optional secret)
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "google-services.json restored from secret"
+          elif [ -f app/google-services.json ]; then
+            echo "Using committed app/google-services.json"
+          else
+            echo "WARNING: no google-services.json. The APK builds, but Google sign-in will not work until you add it."
+          fi
+
+      - name: Restore signing keystore
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          rm -f debug.keystore
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+            keytool -list -keystore debug.keystore -storepass android > /dev/null || { echo "Secret is not a valid keystore"; exit 1; }
+            echo "Using keystore from GitHub secret (stable SHA-1)"
+          else
+            echo "No DEBUG_KEYSTORE_BASE64 secret: using Android's default debug key (SHA-1 changes between runs)"
+          fi
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Print SHA-1 fingerprints
+        shell: bash
+        run: |
+          KS=debug.keystore
+          [ -f "$KS" ] || KS="$HOME/.android/debug.keystore"
+          KEYSTORE_SHA=$(keytool -list -v -keystore "$KS" -alias androiddebugkey -storepass android 2>/dev/null | grep -iE "SHA-?1:" | head -n 1 || true)
+          echo "Keystore: $KEYSTORE_SHA"
+
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1 || true)
+          APKSIGNER=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          APK_SHA=""
+          if [ -n "$APK_PATH" ] && [ -n "$APKSIGNER" ]; then
+            APK_SHA=$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>/dev/null | grep -i "SHA-1" | head -n 1 || true)
+          fi
+          echo "APK: $APK_SHA"
+
+          {
+            echo "### SHA-1 fingerprints (add the APK one to Firebase)"
+            echo ""
+            echo "**Keystore:** \`$KEYSTORE_SHA\`"
+            echo ""
+            echo "**APK:** \`$APK_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: netscholar-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
