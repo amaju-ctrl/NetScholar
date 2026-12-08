@@ -1,6 +1,0 @@
-<resources>
-    <style name="Theme.NetScholar" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#0F1E4A</item>
-        <item name="android:navigationBarColor">#0F1E4A</item>
-    </style>
-</resources>
