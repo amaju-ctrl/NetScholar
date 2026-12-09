@@ -5,8 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+# "write" lets the workflow publish a GitHub Release (this is how users get updates)
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -52,7 +53,7 @@ jobs:
             keytool -list -keystore debug.keystore -storepass android > /dev/null || { echo "Secret is not a valid keystore"; exit 1; }
             echo "Using keystore from GitHub secret (stable SHA-1)"
           else
-            echo "No DEBUG_KEYSTORE_BASE64 secret: using Android's default debug key (SHA-1 changes between runs)"
+            echo "WARNING: no DEBUG_KEYSTORE_BASE64 secret. Updates only install over an older build signed with the SAME key."
           fi
 
       - name: Build debug APK
@@ -88,3 +89,40 @@ jobs:
           name: netscholar-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # ---------- In-app updates: publish a GitHub Release on every push to the default branch ----------
+      - name: Prepare release files
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        shell: bash
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          REPO: ${{ github.repository }}
+          RUN_NO: ${{ github.run_number }}
+        run: |
+          mkdir -p release
+          cp app/build/outputs/apk/debug/app-debug.apk release/netscholar.apk
+
+          # keep the "must update" floor from the previous release
+          PREV_MIN=0
+          if curl -fsSL "https://github.com/$REPO/releases/latest/download/latest.json" -o prev.json; then
+            PREV_MIN=$(jq -r '.minVersionCode // 0' prev.json || echo 0)
+          fi
+          MIN=$PREV_MIN
+          case "$COMMIT_MSG" in
+            *"[force]"*) MIN=$RUN_NO ;;   # put [force] in the commit message to make this update mandatory
+          esac
+          NOTES=$(echo "$COMMIT_MSG" | head -n 1 | sed 's/\[force\]//g' | sed 's/^ *//;s/ *$//')
+          jq -n --argjson vc "$RUN_NO" --arg vn "1.0.$RUN_NO" --arg notes "$NOTES" --argjson min "$MIN" \
+            '{versionCode:$vc, versionName:$vn, notes:$notes, minVersionCode:$min}' > release/latest.json
+          cat release/latest.json
+
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: NetScholar 1.0.${{ github.run_number }}
+          make_latest: true
+          files: |
+            release/netscholar.apk
+            release/latest.json
