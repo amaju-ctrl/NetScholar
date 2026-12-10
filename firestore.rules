@@ -1,0 +1,986 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny everything not explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- helpers ----------
+    function isSignedIn() { return request.auth != null; }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'michealadashu2021@gmail.com';
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 30 && id.matches('^[a-z0-9_\\.]+$');
+    }
+
+    // institutionId is a dynamic slug like "nigeria-taraba-state-university-jalingo-tsuj"
+    function isValidSlug(s) {
+      return s is string && s.size() >= 3 && s.size() <= 120 && s.matches('^[a-z0-9\\-]+$');
+    }
+
+    function isValidLevel(l) { return l in ['100', '200', '300', '400', '500', 'PG', 'Alumni']; }
+
+    function isNotSuspended() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended != true;
+    }
+
+    // Institution ambassador: appointed ONLY by the super admin (users cannot edit this field).
+    function isAmbassadorFor(inst) {
+      return isSignedIn() &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('ambassador', false) == true &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.institutionId == inst;
+    }
+
+    function isValidInterests(list) {
+      return list is list && list.size() <= 10;
+    }
+
+    // ---------- validators ----------
+    function isValidUser(data, uid) {
+      return data.userId is string && data.userId == uid &&
+             data.username is string && isValidUsernameKey(data.username) &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             data.email is string && data.email.size() <= 120 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+             data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 120 &&
+             isValidSlug(data.institutionId) &&
+             data.faculty is string && data.faculty.size() >= 2 && data.faculty.size() <= 100 &&
+             data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+             data.yearOfAdmission is string && data.yearOfAdmission.size() == 4 &&
+             data.level is string && isValidLevel(data.level) &&
+             data.studentVerified is bool &&
+             data.contributorGranted is bool &&
+             data.suspended is bool &&
+             data.role is string && data.role in ['student', 'admin'] &&
+             data.adminAccount is bool &&
+             data.acceptedTerms is bool && data.acceptedTerms == true &&
+             data.totalUploads is int && data.totalUploads >= 0 &&
+             isValidInterests(data.interests) &&
+             (!('institutionType' in data) || data.institutionType in ['University', 'Polytechnic', 'College', 'Other']) &&
+             (!('ambassador' in data) || data.ambassador is bool) &&
+             (!('association' in data) || data.association in ['alumni', 'lecturer', 'professor']) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicProfile(data, uid) {
+      return data.userId is string && data.userId == uid &&
+             data.username is string && isValidUsernameKey(data.username) &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+             data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 120 &&
+             isValidSlug(data.institutionId) &&
+             data.faculty is string && data.faculty.size() >= 2 && data.faculty.size() <= 100 &&
+             data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+             data.yearOfAdmission is string && data.yearOfAdmission.size() == 4 &&
+             data.level is string && isValidLevel(data.level) &&
+             data.studentVerified is bool &&
+             data.contributorGranted is bool &&
+             data.suspended is bool &&
+             data.totalUploads is int && data.totalUploads >= 0 &&
+             isValidInterests(data.interests) &&
+             (!('institutionType' in data) || data.institutionType in ['University', 'Polytechnic', 'College', 'Other']) &&
+             (!('ambassador' in data) || data.ambassador is bool) &&
+             (!('association' in data) || data.association in ['alumni', 'lecturer', 'professor']) &&
+             data.followersCount is int && data.followersCount >= 0 &&
+             data.followingCount is int && data.followingCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLevelOrAll(l) { return isValidLevel(l) || l == 'All'; }
+
+    function isValidPost(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+             data.authorUsername is string && isValidUsernameKey(data.authorUsername) &&
+             (!('authorPhotoUrl' in data) || (data.authorPhotoUrl is string && data.authorPhotoUrl.size() <= 500)) &&
+             data.authorVerified is bool &&
+             data.authorContributor is bool &&
+             isValidSlug(data.institutionId) &&
+             data.postType is string && data.postType in ['MATERIAL', 'QUESTION'] &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 160 &&
+             data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 120 &&
+             data.description is string && data.description.size() <= 2000 &&
+             data.level is string && isValidLevelOrAll(data.level) &&
+             data.category is string &&
+             data.fileFormat is string &&
+             (
+               (data.postType == 'MATERIAL' &&
+                data.category in ['Handout', 'Assignment', 'Exam', 'CBT', 'Practical'] &&
+                data.fileFormat in ['PDF', 'Word', 'Link'] &&
+                'fileUrl' in data && data.fileUrl is string && data.fileUrl.size() >= 4 && data.fileUrl.size() <= 2000 &&
+                (data.fileFormat != 'Link' || data.fileUrl.matches('^https?://.+'))) ||
+               (data.postType == 'QUESTION' &&
+                data.category == 'Question' && data.fileFormat == 'Text' &&
+                !('fileUrl' in data) && !('fileName' in data) && !('driveFileId' in data) &&
+                !('webViewLink' in data) && !('webContentLink' in data) && !('mimeType' in data))
+             ) &&
+             (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200)) &&
+             (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 200)) &&
+             (!('webViewLink' in data) || (data.webViewLink is string && data.webViewLink.size() <= 2000)) &&
+             (!('webContentLink' in data) || (data.webContentLink is string && data.webContentLink.size() <= 2000)) &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 200)) &&
+             (!('imageDriveFileId' in data) || (data.imageDriveFileId is string && data.imageDriveFileId.size() <= 200)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
+             (!('imageMimeType' in data) || (data.imageMimeType is string && data.imageMimeType.size() <= 100)) &&
+             (!('bg' in data) || (data.bg is int && data.bg >= 1 && data.bg <= 10)) &&
+             (!('code' in data) ||
+              (data.postType == 'QUESTION' && 'codeLang' in data && data.code is string && data.code.size() >= 1 && data.code.size() <= 4000 &&
+               data.codeLang in ['Python', 'Java', 'Kotlin', 'JavaScript', 'TypeScript', 'C', 'C++', 'C#', 'PHP', 'SQL', 'HTML', 'CSS', 'Bash', 'Dart', 'Go', 'Rust', 'Swift', 'Other'])) &&
+             (!('codeLang' in data) || 'code' in data) &&
+             (!('poll' in data) ||
+              (data.postType == 'QUESTION' && data.poll is map &&
+               data.poll.keys().hasAll(['options', 'points']) && data.poll.keys().hasOnly(['options', 'points']) &&
+               data.poll.options is list && data.poll.options.size() >= 2 && data.poll.options.size() <= 5 &&
+               data.poll.points is int && data.poll.points >= 1 && data.poll.points <= 10)) &&
+             data.ratingSum is int && data.ratingSum >= 0 &&
+             data.ratingCount is int && data.ratingCount >= 0 &&
+             data.averageRating is number && data.averageRating >= 0 && data.averageRating <= 5 &&
+             data.commentCount is int && data.commentCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRating(data, pid, uid) {
+      return data.postId is string && data.postId == pid &&
+             data.userId is string && data.userId == uid &&
+             data.stars is int && data.stars >= 1 && data.stars <= 5 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidComment(data, pid) {
+      return data.postId is string && data.postId == pid &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+             data.authorUsername is string && isValidUsernameKey(data.authorUsername) &&
+             (!('authorPhotoUrl' in data) || (data.authorPhotoUrl is string && data.authorPhotoUrl.size() <= 500)) &&
+             data.authorVerified is bool &&
+             data.authorContributor is bool &&
+             isValidSlug(data.institutionId) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             (!('imageDriveFileId' in data) || (data.imageDriveFileId is string && data.imageDriveFileId.size() <= 200)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
+             (!('imageMimeType' in data) || (data.imageMimeType is string && data.imageMimeType.size() <= 100)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudyGroup(data) {
+      return data.name is string && data.name.size() >= 3 && data.name.size() <= 80 &&
+             data.description is string && data.description.size() >= 3 && data.description.size() <= 500 &&
+             data.faculty is string && data.faculty.size() >= 2 && data.faculty.size() <= 100 &&
+             data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+             data.level is string && isValidLevelOrAll(data.level) &&
+             (!('visibility' in data) || data.visibility in ['public', 'private']) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80 &&
+             data.creatorUsername is string && isValidUsernameKey(data.creatorUsername) &&
+             data.memberCount is int && data.memberCount >= 0 &&
+             isValidSlug(data.institutionId) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGroupMessage(data, grpId) {
+      return data.groupId is string && data.groupId == grpId &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+             data.senderUsername is string && isValidUsernameKey(data.senderUsername) &&
+             (!('senderPhotoUrl' in data) || (data.senderPhotoUrl is string && data.senderPhotoUrl.size() <= 500)) &&
+             data.senderVerified is bool &&
+             data.senderContributor is bool &&
+             isValidSlug(data.institutionId) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             (
+               (!('audioUrl' in data) && !('audioDriveFileId' in data) && !('audioMimeType' in data) && !('audioDurationSec' in data)) ||
+               ('audioUrl' in data && 'audioDriveFileId' in data && 'audioMimeType' in data && 'audioDurationSec' in data &&
+                data.audioUrl is string && data.audioUrl.size() <= 2000 &&
+                data.audioDriveFileId is string && data.audioDriveFileId.size() <= 200 &&
+                data.audioMimeType is string && data.audioMimeType.size() <= 100 && data.audioMimeType.matches('^audio/.+') &&
+                data.audioDurationSec is int && data.audioDurationSec >= 1 && data.audioDurationSec <= 300)
+             ) &&
+             (!('deleteAt' in data) || (data.deleteAt is timestamp && data.deleteAt > request.time + duration.value(20, 'h') && data.deleteAt < request.time + duration.value(40, 'h'))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidDmMessage(data) {
+      return data.senderId is string && data.senderId.size() <= 128 &&
+             data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 40 &&
+             data.type is string && data.type in ['text', 'image', 'file', 'voice'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.deleteAt is timestamp &&
+             data.deleteAt > request.time + duration.value(40, 'h') && data.deleteAt < request.time + duration.value(60, 'h') &&
+             (
+               (data.type == 'text' &&
+                !('imageUrl' in data) && !('imageDriveFileId' in data) &&
+                !('fileUrl' in data) && !('fileName' in data) && !('driveFileId' in data) && !('fileMimeType' in data) &&
+                !('audioUrl' in data) && !('audioDriveFileId' in data) && !('audioMimeType' in data) && !('audioDurationSec' in data)) ||
+               (data.type == 'image' &&
+                'imageUrl' in data && 'imageDriveFileId' in data &&
+                data.imageUrl is string && data.imageUrl.size() <= 2000 &&
+                data.imageDriveFileId is string && data.imageDriveFileId.size() <= 200 &&
+                !('fileUrl' in data) && !('fileName' in data) && !('driveFileId' in data) && !('fileMimeType' in data) &&
+                !('audioUrl' in data) && !('audioDriveFileId' in data) && !('audioMimeType' in data) && !('audioDurationSec' in data)) ||
+               (data.type == 'file' &&
+                'fileUrl' in data && 'fileName' in data && 'driveFileId' in data && 'fileMimeType' in data &&
+                data.fileUrl is string && data.fileUrl.size() <= 2000 &&
+                data.fileName is string && data.fileName.size() <= 200 &&
+                data.driveFileId is string && data.driveFileId.size() <= 200 &&
+                data.fileMimeType is string && data.fileMimeType.size() <= 100 &&
+                !('imageUrl' in data) && !('imageDriveFileId' in data) &&
+                !('audioUrl' in data) && !('audioDriveFileId' in data) && !('audioMimeType' in data) && !('audioDurationSec' in data)) ||
+               (data.type == 'voice' &&
+                'audioUrl' in data && 'audioDriveFileId' in data && 'audioMimeType' in data && 'audioDurationSec' in data &&
+                data.audioUrl is string && data.audioUrl.size() <= 2000 &&
+                data.audioDriveFileId is string && data.audioDriveFileId.size() <= 200 &&
+                data.audioMimeType is string && data.audioMimeType.size() <= 100 && data.audioMimeType.matches('^audio/.+') &&
+                data.audioDurationSec is int && data.audioDurationSec >= 1 && data.audioDurationSec <= 300 &&
+                !('imageUrl' in data) && !('imageDriveFileId' in data) &&
+                !('fileUrl' in data) && !('fileName' in data) && !('driveFileId' in data) && !('fileMimeType' in data))
+             );
+    }
+
+    function isValidEvent(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.groupName is string && data.groupName.size() >= 3 && data.groupName.size() <= 80 &&
+             isValidSlug(data.institutionId) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80 &&
+             data.creatorUsername is string && isValidUsernameKey(data.creatorUsername) &&
+             (!('creatorPhotoUrl' in data) || (data.creatorPhotoUrl is string && data.creatorPhotoUrl.size() <= 500)) &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 1000 &&
+             data.location is string && data.location.size() <= 120 &&
+             data.startAt is timestamp && data.startAt > request.time && data.startAt < request.time + duration.value(365, 'd') &&
+             data.interestedCount is int && data.interestedCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             data.deleteAt is timestamp && data.deleteAt > data.startAt &&
+             data.deleteAt <= data.startAt + duration.value(7, 'd');
+    }
+
+    function isValidQuiz(data) {
+      return data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+             data.course is string && data.course.size() >= 2 && data.course.size() <= 120 &&
+             data.scope is string && data.scope in ['institution', 'global'] &&
+             isValidSlug(data.institutionId) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80 &&
+             data.creatorUsername is string && isValidUsernameKey(data.creatorUsername) &&
+             (!('creatorPhotoUrl' in data) || (data.creatorPhotoUrl is string && data.creatorPhotoUrl.size() <= 500)) &&
+             (!('bannerDriveFileId' in data) || (data.bannerDriveFileId is string && data.bannerDriveFileId.size() <= 200)) &&
+             (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 2000)) &&
+             (!('bannerMimeType' in data) || (data.bannerMimeType is string && data.bannerMimeType.size() <= 100)) &&
+             data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 20 &&
+             data.questions is list && data.questions.size() == data.questionCount &&
+             data.timeLimitSec is int && data.timeLimitSec >= 0 && data.timeLimitSec <= 3600 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFeedback(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             isValidSlug(data.institutionId) &&
+             data.category is string && data.category in ['Bug Report', 'Feature Request', 'Content Issue', 'General'] &&
+             data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+             data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // ---------- 1. usernames registry ----------
+    match /usernames/{usernameKey} {
+      allow get: if isSignedIn() && isValidUsernameKey(usernameKey);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidUsernameKey(usernameKey) &&
+                       incoming().keys().hasAll(['userId', 'username', 'institutionId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'institutionId', 'createdAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().username == usernameKey &&
+                       isValidSlug(incoming().institutionId) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if (isSignedIn() && existing().userId == request.auth.uid) || isAdmin();
+    }
+
+    // ---------- 2. private user profiles ----------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() && isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'username', 'fullName', 'email', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'role', 'adminAccount', 'acceptedTerms', 'totalUploads', 'interests', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'fullName', 'email', 'photoUrl', 'institutionType', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'role', 'adminAccount', 'acceptedTerms', 'totalUploads', 'interests', 'createdAt', 'updatedAt']) &&
+                       incoming().totalUploads == 0 &&
+                       incoming().suspended == false &&
+                       incoming().contributorGranted == false &&
+                       incoming().role == 'student' &&
+                       incoming().adminAccount == false &&
+                       isValidUser(incoming(), userId);
+
+      allow update: if isSignedIn() && isValidId(userId) &&
+                       isValidUser(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (isAmbassadorFor(existing().institutionId) && request.auth.uid != userId &&
+                          existing().get('ambassador', false) != true && existing().email != 'michealadashu2021@gmail.com' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['suspended', 'updatedAt'])) ||
+                         (isAmbassadorFor(existing().institutionId) && request.auth.uid != userId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['association', 'updatedAt']) &&
+                          getAfter(/databases/$(database)/documents/alumni_requests/$(userId)).data.status == 'approved' &&
+                          getAfter(/databases/$(database)/documents/alumni_requests/$(userId)).data.category == incoming().association &&
+                          getAfter(/databases/$(database)/documents/alumni_requests/$(userId)).data.institutionId == existing().institutionId) ||
+                         (request.auth.uid == userId &&
+                          existing().suspended == false &&
+                          (incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'photoUrl', 'institutionType', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'interests', 'updatedAt']) ||
+                           (incoming().totalUploads == existing().totalUploads + 1 &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['totalUploads', 'updatedAt']))))
+                       );
+
+      allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+
+      // Saved bookmarks (remote access to materials)
+      match /saved_materials/{materialId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn() && isValidId(materialId) && request.auth.uid == userId &&
+                                 incoming().keys().hasAll(['userId', 'materialId', 'title', 'courseName', 'fileFormat', 'fileUrl', 'createdAt']) &&
+                                 incoming().keys().hasOnly(['userId', 'materialId', 'title', 'courseName', 'fileFormat', 'fileUrl', 'createdAt']) &&
+                                 incoming().userId == userId && incoming().materialId == materialId &&
+                                 incoming().title is string && incoming().title.size() <= 160 &&
+                                 incoming().courseName is string && incoming().courseName.size() <= 120 &&
+                                 incoming().fileFormat is string && incoming().fileFormat in ['PDF', 'Word', 'Link'] &&
+                                 incoming().fileUrl is string && incoming().fileUrl.size() <= 2000 &&
+                                 incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      // Index of groups the user has joined
+      match /joined_groups/{groupId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() && isValidId(groupId) && request.auth.uid == userId &&
+                         incoming().keys().hasAll(['groupId', 'userId', 'joinedAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'userId', 'joinedAt']) &&
+                         incoming().userId == userId && incoming().groupId == groupId &&
+                         incoming().joinedAt is timestamp && incoming().joinedAt <= request.time;
+        allow update: if false;
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      // Follow graph: ids only. Both sides are written in one batch, so each side checks the other with existsAfter().
+      match /followers/{followerUid} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(followerUid) && isNotSuspended() &&
+                         request.auth.uid == followerUid && followerUid != userId &&
+                         incoming().keys().hasAll(['followerId', 'targetId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['followerId', 'targetId', 'createdAt']) &&
+                         incoming().followerId == followerUid && incoming().targetId == userId &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         existsAfter(/databases/$(database)/documents/users/$(followerUid)/following/$(userId));
+        allow update: if false;
+        allow delete: if (isSignedIn() && request.auth.uid == followerUid) || isAdmin();
+      }
+
+      match /following/{targetUid} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(targetUid) && isNotSuspended() &&
+                         request.auth.uid == userId && targetUid != userId &&
+                         incoming().keys().hasAll(['followerId', 'targetId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['followerId', 'targetId', 'createdAt']) &&
+                         incoming().followerId == userId && incoming().targetId == targetUid &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         existsAfter(/databases/$(database)/documents/users/$(targetUid)/followers/$(userId));
+        allow update: if false;
+        allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+      }
+    }
+
+    // ---------- 3. public profiles (no email) ----------
+    match /public_profiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'username', 'fullName', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'totalUploads', 'interests', 'followersCount', 'followingCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'fullName', 'photoUrl', 'institutionType', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'studentVerified', 'contributorGranted', 'suspended', 'totalUploads', 'interests', 'followersCount', 'followingCount', 'createdAt', 'updatedAt']) &&
+                       incoming().totalUploads == 0 &&
+                       incoming().suspended == false &&
+                       incoming().contributorGranted == false &&
+                       incoming().followersCount == 0 &&
+                       incoming().followingCount == 0 &&
+                       isValidPublicProfile(incoming(), userId);
+
+      // Phase 1 will add the follow-counter clause (another user may change only followersCount/followingCount by +/-1).
+      // Owner edits profile fields, bumps totalUploads by 1, or moves followingCount by +/-1.
+      // ANOTHER user may only move followersCount by +/-1, and only together with creating/deleting their follower document.
+      allow update: if isSignedIn() && isValidId(userId) &&
+                       isValidPublicProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (isAmbassadorFor(existing().institutionId) && request.auth.uid != userId &&
+                          get(/databases/$(database)/documents/users/$(userId)).data.get('ambassador', false) != true &&
+                          get(/databases/$(database)/documents/users/$(userId)).data.email != 'michealadashu2021@gmail.com' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['suspended', 'updatedAt'])) ||
+                         (isAmbassadorFor(existing().institutionId) && request.auth.uid != userId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['association', 'updatedAt']) &&
+                          getAfter(/databases/$(database)/documents/alumni_requests/$(userId)).data.status == 'approved' &&
+                          getAfter(/databases/$(database)/documents/alumni_requests/$(userId)).data.category == incoming().association &&
+                          getAfter(/databases/$(database)/documents/alumni_requests/$(userId)).data.institutionId == existing().institutionId) ||
+                         (request.auth.uid == userId &&
+                          existing().suspended == false &&
+                          (
+                            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'photoUrl', 'institutionType', 'country', 'institutionName', 'institutionId', 'faculty', 'department', 'yearOfAdmission', 'level', 'interests', 'updatedAt']) ||
+                            (incoming().totalUploads == existing().totalUploads + 1 &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['totalUploads', 'updatedAt'])) ||
+                            (incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt']) &&
+                             (incoming().followingCount == existing().followingCount + 1 ||
+                              incoming().followingCount == existing().followingCount - 1))
+                          )) ||
+                         (request.auth.uid != userId && isNotSuspended() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
+                          (
+                            (incoming().followersCount == existing().followersCount + 1 &&
+                             !exists(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid)) &&
+                             existsAfter(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid))) ||
+                            (incoming().followersCount == existing().followersCount - 1 &&
+                             exists(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid)) &&
+                             !existsAfter(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid)))
+                          ))
+                       );
+
+      allow delete: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+    }
+
+    // ---------- 4. feedback ----------
+    match /feedback/{feedbackId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(feedbackId) && isNotSuspended() &&
+                       incoming().keys().hasAll(['userId', 'institutionId', 'category', 'subject', 'message', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'institutionId', 'category', 'subject', 'message', 'createdAt']) &&
+                       isValidFeedback(incoming());
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---------- 5. posts (materials; images, polls and ratings arrive in later phases) ----------
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(postId) && isNotSuspended() &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().institutionId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.institutionId &&
+                       incoming().ratingSum == 0 && incoming().ratingCount == 0 &&
+                       incoming().averageRating == 0 && incoming().commentCount == 0 &&
+                       incoming().keys().hasAll(['postType', 'authorId', 'authorName', 'authorUsername', 'authorVerified', 'authorContributor', 'institutionId', 'title', 'courseName', 'description', 'level', 'category', 'fileFormat', 'ratingSum', 'ratingCount', 'averageRating', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['postType', 'authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'authorVerified', 'authorContributor', 'institutionId', 'title', 'courseName', 'description', 'level', 'category', 'fileFormat', 'fileUrl', 'fileName', 'driveFileId', 'webViewLink', 'webContentLink', 'mimeType', 'imageDriveFileId', 'imageUrl', 'imageMimeType', 'poll', 'bg', 'code', 'codeLang', 'ratingSum', 'ratingCount', 'averageRating', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       isValidPost(incoming());
+
+      // Admin may edit. A rater may change ONLY the rating counters, in the same transaction that writes their rating
+      // document. Anyone may move commentCount by +/-1 (comments are written in the same batch).
+      allow update: if isAdmin() ||
+                       (isSignedIn() && isNotSuspended() && existing().authorId != request.auth.uid &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'averageRating', 'updatedAt']) &&
+                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                        incoming().ratingCount > 0 &&
+                        math.abs(incoming().averageRating - (float(incoming().ratingSum) / float(incoming().ratingCount))) < 0.001 &&
+                        (
+                          (!exists(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)) &&
+                           incoming().ratingCount == existing().ratingCount + 1 &&
+                           incoming().ratingSum == existing().ratingSum + getAfter(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)).data.stars) ||
+                          (exists(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)) &&
+                           incoming().ratingCount == existing().ratingCount &&
+                           incoming().ratingSum == existing().ratingSum - get(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)).data.stars + getAfter(/databases/$(database)/documents/posts/$(postId)/ratings/$(request.auth.uid)).data.stars)
+                        )) ||
+                       (isSignedIn() && isNotSuspended() &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
+                        incoming().commentCount >= 0 &&
+                        (incoming().commentCount == existing().commentCount + 1 || incoming().commentCount == existing().commentCount - 1) &&
+                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time);
+
+      allow delete: if (isSignedIn() && existing().authorId == request.auth.uid) || isAdmin();
+
+      // CBT poll answer key: readable only by the post author or someone who has already answered.
+      match /keys/{keyId} {
+        allow get: if isSignedIn() && keyId == 'answer' &&
+                      (get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid ||
+                       exists(/databases/$(database)/documents/posts/$(postId)/poll_attempts/$(request.auth.uid)));
+        allow list: if false;
+        allow create: if isSignedIn() && keyId == 'answer' &&
+                         existsAfter(/databases/$(database)/documents/posts/$(postId)) &&
+                         getAfter(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid &&
+                         'poll' in getAfter(/databases/$(database)/documents/posts/$(postId)).data &&
+                         incoming().keys().hasAll(['correctIndex']) &&
+                         incoming().keys().hasOnly(['correctIndex', 'explanation']) &&
+                         incoming().correctIndex is int && incoming().correctIndex >= 0 &&
+                         incoming().correctIndex < getAfter(/databases/$(database)/documents/posts/$(postId)).data.poll.options.size() &&
+                         (!('explanation' in incoming()) || (incoming().explanation is string && incoming().explanation.size() <= 500));
+        allow update: if false;
+        allow delete: if isAdmin() ||
+                         (isSignedIn() && get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
+      }
+
+      // One answer per person, never changed. Only people who answered (and the author) can list answers.
+      match /poll_attempts/{attemptUid} {
+        allow get: if isSignedIn() &&
+                      (request.auth.uid == attemptUid ||
+                       get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
+        allow list: if isSignedIn() &&
+                       (isAdmin() ||
+                        get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid ||
+                        exists(/databases/$(database)/documents/posts/$(postId)/poll_attempts/$(request.auth.uid)));
+        allow create: if isSignedIn() && isValidId(attemptUid) && isNotSuspended() &&
+                         request.auth.uid == attemptUid &&
+                         'poll' in get(/databases/$(database)/documents/posts/$(postId)).data &&
+                         get(/databases/$(database)/documents/posts/$(postId)).data.authorId != request.auth.uid &&
+                         incoming().keys().hasAll(['postId', 'userId', 'username', 'fullName', 'selectedIndex', 'createdAt']) &&
+                         incoming().keys().hasOnly(['postId', 'userId', 'username', 'fullName', 'photoUrl', 'selectedIndex', 'createdAt']) &&
+                         incoming().postId == postId && incoming().userId == attemptUid &&
+                         isValidUsernameKey(incoming().username) &&
+                         incoming().fullName is string && incoming().fullName.size() >= 2 && incoming().fullName.size() <= 80 &&
+                         (!('photoUrl' in incoming()) || (incoming().photoUrl is string && incoming().photoUrl.size() <= 500)) &&
+                         incoming().selectedIndex is int && incoming().selectedIndex >= 0 &&
+                         incoming().selectedIndex < get(/databases/$(database)/documents/posts/$(postId)).data.poll.options.size() &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+
+      // One rating per user per post; you can only read your own rating document.
+      match /ratings/{raterUid} {
+        allow get: if isSignedIn() && request.auth.uid == raterUid;
+        allow list: if false;
+        allow create: if isSignedIn() && isValidId(raterUid) && isNotSuspended() &&
+                         request.auth.uid == raterUid &&
+                         get(/databases/$(database)/documents/posts/$(postId)).data.authorId != request.auth.uid &&
+                         incoming().keys().hasAll(['postId', 'userId', 'stars', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['postId', 'userId', 'stars', 'createdAt', 'updatedAt']) &&
+                         isValidRating(incoming(), postId, raterUid);
+        allow update: if isSignedIn() && isNotSuspended() &&
+                         request.auth.uid == raterUid &&
+                         incoming().keys().hasOnly(['postId', 'userId', 'stars', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidRating(incoming(), postId, raterUid);
+        allow delete: if isAdmin();
+      }
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(commentId) && isNotSuspended() &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().keys().hasAll(['postId', 'authorId', 'authorName', 'authorUsername', 'authorVerified', 'authorContributor', 'institutionId', 'text', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['postId', 'authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'authorVerified', 'authorContributor', 'institutionId', 'text', 'imageDriveFileId', 'imageUrl', 'imageMimeType', 'createdAt', 'updatedAt']) &&
+                         isValidComment(incoming(), postId);
+        allow update: if false;
+        allow delete: if (isSignedIn() && existing().authorId == request.auth.uid) || isAdmin();
+      }
+    }
+
+    // ---------- 6. study groups (text-only chat) ----------
+    match /study_groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(groupId) && isNotSuspended() &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().memberCount == 1 &&
+                       incoming().institutionId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.institutionId &&
+                       incoming().keys().hasAll(['name', 'description', 'faculty', 'department', 'level', 'visibility', 'creatorId', 'creatorName', 'creatorUsername', 'memberCount', 'institutionId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'description', 'faculty', 'department', 'level', 'visibility', 'creatorId', 'creatorName', 'creatorUsername', 'memberCount', 'institutionId', 'createdAt', 'updatedAt']) &&
+                       isValidStudyGroup(incoming());
+
+      allow update: if isSignedIn() && isValidId(groupId) &&
+                       isValidStudyGroup(incoming()) &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().institutionId == existing().institutionId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().get('visibility', 'public') == existing().get('visibility', 'public') &&
+                       (
+                         isAdmin() ||
+                         (existing().creatorId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'faculty', 'department', 'level', 'updatedAt'])) ||
+                         (isNotSuspended() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+                          (incoming().memberCount == existing().memberCount + 1 || incoming().memberCount == existing().memberCount - 1))
+                       );
+
+      allow delete: if (isSignedIn() && existing().creatorId == request.auth.uid) || isAdmin();
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(memberUid);
+        allow list: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId == request.auth.uid);
+        // existsAfter(): the group may be created in the same batch as its first member
+        allow create: if isSignedIn() && isValidId(memberUid) && isNotSuspended() &&
+                         request.auth.uid == memberUid &&
+                         incoming().keys().hasAll(['groupId', 'userId', 'username', 'fullName', 'institutionId', 'joinedAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'userId', 'username', 'fullName', 'institutionId', 'joinedAt']) &&
+                         incoming().groupId == groupId &&
+                         incoming().userId == memberUid &&
+                         isValidSlug(incoming().institutionId) &&
+                         incoming().joinedAt is timestamp && incoming().joinedAt <= request.time &&
+                         existsAfter(/databases/$(database)/documents/study_groups/$(groupId)) &&
+                         (
+                           getAfter(/databases/$(database)/documents/study_groups/$(groupId)).data.get('visibility', 'public') == 'public' ||
+                           getAfter(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId == request.auth.uid ||
+                           (exists(/databases/$(database)/documents/study_groups/$(groupId)/requests/$(request.auth.uid)) &&
+                            get(/databases/$(database)/documents/study_groups/$(groupId)/requests/$(request.auth.uid)).data.status == 'approved')
+                         );
+        allow update: if false;
+        allow delete: if (isSignedIn() && request.auth.uid == memberUid) || isAdmin();
+      }
+
+
+      // Private groups: a user asks to join; ONLY the group creator (group admin) can accept or reject.
+      // An accepted person finishes joining themselves (see members create rule), which removes the request.
+      match /requests/{requesterUid} {
+        allow get: if isSignedIn() &&
+                      (request.auth.uid == requesterUid || isAdmin() ||
+                       get(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId == request.auth.uid);
+        allow list: if isSignedIn() &&
+                       (isAdmin() || get(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(requesterUid) && isNotSuspended() &&
+                         request.auth.uid == requesterUid &&
+                         get(/databases/$(database)/documents/study_groups/$(groupId)).data.get('visibility', 'public') == 'private' &&
+                         get(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId != request.auth.uid &&
+                         !exists(/databases/$(database)/documents/study_groups/$(groupId)/members/$(request.auth.uid)) &&
+                         incoming().keys().hasAll(['groupId', 'userId', 'username', 'fullName', 'institutionId', 'status', 'createdAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'userId', 'username', 'fullName', 'photoUrl', 'institutionId', 'status', 'createdAt']) &&
+                         incoming().groupId == groupId &&
+                         incoming().userId == requesterUid &&
+                         incoming().username is string && isValidUsernameKey(incoming().username) &&
+                         incoming().fullName is string && incoming().fullName.size() >= 2 && incoming().fullName.size() <= 80 &&
+                         (!('photoUrl' in incoming()) || (incoming().photoUrl is string && incoming().photoUrl.size() <= 500)) &&
+                         isValidSlug(incoming().institutionId) &&
+                         incoming().status == 'pending' &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if isSignedIn() &&
+                         get(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId == request.auth.uid &&
+                         existing().status == 'pending' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAt']) &&
+                         incoming().status in ['approved', 'rejected'] &&
+                         incoming().decidedAt is timestamp && incoming().decidedAt <= request.time;
+        allow delete: if isSignedIn() &&
+                         ((request.auth.uid == requesterUid && existing().status in ['pending', 'approved']) ||
+                          get(/databases/$(database)/documents/study_groups/$(groupId)).data.creatorId == request.auth.uid ||
+                          isAdmin());
+      }
+
+      // Only members (and the super admin) can read the chat; only members can write
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() &&
+                            (isAdmin() || exists(/databases/$(database)/documents/study_groups/$(groupId)/members/$(request.auth.uid)));
+        allow create: if isSignedIn() && isValidId(messageId) && isNotSuspended() &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().keys().hasAll(['groupId', 'senderId', 'senderName', 'senderUsername', 'senderVerified', 'senderContributor', 'institutionId', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'senderId', 'senderName', 'senderUsername', 'senderPhotoUrl', 'senderVerified', 'senderContributor', 'institutionId', 'text', 'audioDriveFileId', 'audioUrl', 'audioMimeType', 'audioDurationSec', 'createdAt', 'deleteAt']) &&
+                         isValidGroupMessage(incoming(), groupId) &&
+                         exists(/databases/$(database)/documents/study_groups/$(groupId)/members/$(request.auth.uid));
+        allow update: if false;
+        allow delete: if (isSignedIn() && existing().senderId == request.auth.uid) || isAdmin();
+      }
+    }
+
+    // ---------- 7. direct messages (private 1-on-1, expire after 24h, one extension of 24h) ----------
+    // Only the two people can read a chat. Not even the super admin can read DMs.
+    // Run these TTL policies once in Firebase console (Firestore > TTL): collection group "dms" and
+    // "dm_messages", field "deleteAt". The app also hides expired chats itself, because TTL cleanup lags.
+    match /dms/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) &&
+                    (resource == null || request.auth.uid in resource.data.participants);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participants;
+
+      allow create: if isSignedIn() && isValidId(chatId) && isNotSuspended() &&
+                       incoming().keys().hasAll(['participants', 'userA', 'userB', 'userAName', 'userAUsername', 'userBName', 'userBUsername', 'sessionId', 'startedAt', 'expiresAt', 'extended', 'lastReadA', 'lastReadB', 'lastText', 'lastAt', 'deleteAt']) &&
+                       incoming().keys().hasOnly(['participants', 'userA', 'userB', 'userAName', 'userAUsername', 'userAPhotoUrl', 'userBName', 'userBUsername', 'userBPhotoUrl', 'sessionId', 'startedAt', 'expiresAt', 'extended', 'lastReadA', 'lastReadB', 'lastText', 'lastAt', 'deleteAt']) &&
+                       incoming().participants is list && incoming().participants.size() == 2 &&
+                       incoming().participants[0] == incoming().userA && incoming().participants[1] == incoming().userB &&
+                       incoming().userA is string && incoming().userB is string && incoming().userA != incoming().userB &&
+                       request.auth.uid in [incoming().userA, incoming().userB] &&
+                       chatId == incoming().userA + '_' + incoming().userB &&
+                       exists(/databases/$(database)/documents/public_profiles/$(incoming().userA == request.auth.uid ? incoming().userB : incoming().userA)) &&
+                       incoming().userAName is string && incoming().userAName.size() >= 2 && incoming().userAName.size() <= 80 &&
+                       incoming().userBName is string && incoming().userBName.size() >= 2 && incoming().userBName.size() <= 80 &&
+                       isValidUsernameKey(incoming().userAUsername) && isValidUsernameKey(incoming().userBUsername) &&
+                       (!('userAPhotoUrl' in incoming()) || (incoming().userAPhotoUrl is string && incoming().userAPhotoUrl.size() <= 500)) &&
+                       (!('userBPhotoUrl' in incoming()) || (incoming().userBPhotoUrl is string && incoming().userBPhotoUrl.size() <= 500)) &&
+                       incoming().sessionId is string && incoming().sessionId.size() >= 1 && incoming().sessionId.size() <= 40 &&
+                       incoming().startedAt is timestamp && incoming().startedAt <= request.time &&
+                       incoming().expiresAt is timestamp &&
+                       incoming().expiresAt > request.time + duration.value(20, 'h') && incoming().expiresAt < request.time + duration.value(28, 'h') &&
+                       incoming().extended == false &&
+                       incoming().lastReadA is timestamp && incoming().lastReadB is timestamp &&
+                       incoming().lastText is string && incoming().lastText.size() <= 100 &&
+                       incoming().lastAt is timestamp && incoming().lastAt <= request.time &&
+                       incoming().deleteAt is timestamp && incoming().deleteAt > incoming().expiresAt &&
+                       incoming().deleteAt <= incoming().expiresAt + duration.value(48, 'h');
+
+      allow update: if isSignedIn() && request.auth.uid in resource.data.participants && isNotSuspended() &&
+                       incoming().participants == existing().participants &&
+                       incoming().userA == existing().userA && incoming().userB == existing().userB &&
+                       (
+                         // a new message updates the chat preview (only while the chat is alive)
+                         (existing().expiresAt > request.time &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastText', 'lastAt']) &&
+                          incoming().lastText is string && incoming().lastText.size() <= 100 &&
+                          incoming().lastAt is timestamp && incoming().lastAt <= request.time) ||
+                         // read receipt: you can only change your own "last read" time
+                         (request.auth.uid == existing().userA &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastReadA']) &&
+                          incoming().lastReadA is timestamp && incoming().lastReadA <= request.time) ||
+                         (request.auth.uid == existing().userB &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastReadB']) &&
+                          incoming().lastReadB is timestamp && incoming().lastReadB <= request.time) ||
+                         // extend ONCE by exactly 24 hours
+                         (existing().expiresAt > request.time && existing().extended == false &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['extended', 'expiresAt', 'deleteAt']) &&
+                          incoming().extended == true &&
+                          incoming().expiresAt == existing().expiresAt + duration.value(24, 'h') &&
+                          incoming().deleteAt == existing().expiresAt + duration.value(48, 'h')) ||
+                         // expired: start a brand-new 24 hour session
+                         (existing().expiresAt <= request.time &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['sessionId', 'startedAt', 'expiresAt', 'extended', 'lastReadA', 'lastReadB', 'lastText', 'lastAt', 'deleteAt']) &&
+                          incoming().sessionId is string && incoming().sessionId != existing().sessionId && incoming().sessionId.size() <= 40 &&
+                          incoming().startedAt is timestamp && incoming().startedAt <= request.time &&
+                          incoming().expiresAt is timestamp &&
+                          incoming().expiresAt > request.time + duration.value(20, 'h') && incoming().expiresAt < request.time + duration.value(28, 'h') &&
+                          incoming().extended == false &&
+                          incoming().lastReadA is timestamp && incoming().lastReadB is timestamp &&
+                          incoming().lastText is string && incoming().lastText.size() <= 100 &&
+                          incoming().lastAt is timestamp && incoming().lastAt <= request.time &&
+                          incoming().deleteAt is timestamp && incoming().deleteAt > incoming().expiresAt &&
+                          incoming().deleteAt <= incoming().expiresAt + duration.value(48, 'h'))
+                       );
+
+      allow delete: if false;
+
+      match /dm_messages/{msgId} {
+        allow get, list: if isSignedIn() &&
+                            request.auth.uid in get(/databases/$(database)/documents/dms/$(chatId)).data.participants;
+        allow create: if isSignedIn() && isValidId(msgId) && isNotSuspended() &&
+                         request.auth.uid in get(/databases/$(database)/documents/dms/$(chatId)).data.participants &&
+                         get(/databases/$(database)/documents/dms/$(chatId)).data.expiresAt > request.time &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().sessionId == get(/databases/$(database)/documents/dms/$(chatId)).data.sessionId &&
+                         incoming().keys().hasAll(['senderId', 'sessionId', 'type', 'text', 'createdAt', 'deleteAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'sessionId', 'type', 'text', 'imageUrl', 'imageDriveFileId', 'fileUrl', 'fileName', 'driveFileId', 'fileMimeType', 'audioUrl', 'audioDriveFileId', 'audioMimeType', 'audioDurationSec', 'createdAt', 'deleteAt']) &&
+                         isValidDmMessage(incoming());
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // ---------- 8. events (inside PUBLIC study groups) ----------
+    // Optional TTL policy (Firestore > TTL): collection group "events", field "deleteAt". The app already hides past events.
+    match /events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId);
+      allow list: if isSignedIn();
+
+      // The creator must be a member of a public group; the creator is counted as the first interested person.
+      allow create: if isSignedIn() && isValidId(eventId) && isNotSuspended() &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().interestedCount == 1 &&
+                       existsAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)) &&
+                       exists(/databases/$(database)/documents/study_groups/$(incoming().groupId)/members/$(request.auth.uid)) &&
+                       get(/databases/$(database)/documents/study_groups/$(incoming().groupId)).data.get('visibility', 'public') == 'public' &&
+                       incoming().institutionId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.institutionId &&
+                       incoming().keys().hasAll(['groupId', 'groupName', 'institutionId', 'creatorId', 'creatorName', 'creatorUsername', 'title', 'description', 'location', 'startAt', 'interestedCount', 'createdAt', 'updatedAt', 'deleteAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'groupName', 'institutionId', 'creatorId', 'creatorName', 'creatorUsername', 'creatorPhotoUrl', 'title', 'description', 'location', 'startAt', 'interestedCount', 'createdAt', 'updatedAt', 'deleteAt']) &&
+                       isValidEvent(incoming());
+
+      // Anyone may move the interested counter by exactly 1, only together with adding/removing their own participant document.
+      allow update: if isAdmin() ||
+                       (isSignedIn() && isNotSuspended() &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['interestedCount', 'updatedAt']) &&
+                        incoming().interestedCount >= 0 &&
+                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                        (
+                          (incoming().interestedCount == existing().interestedCount + 1 &&
+                           !exists(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid))) ||
+                          (incoming().interestedCount == existing().interestedCount - 1 &&
+                           exists(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)) &&
+                           !existsAfter(/databases/$(database)/documents/events/$(eventId)/participants/$(request.auth.uid)))
+                        ));
+
+      allow delete: if (isSignedIn() && existing().creatorId == request.auth.uid) || isAdmin();
+
+      match /participants/{pUid} {
+        allow get: if isSignedIn() && isValidId(pUid);
+        allow list: if isSignedIn() &&
+                       (isAdmin() || get(/databases/$(database)/documents/events/$(eventId)).data.creatorId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(pUid) && isNotSuspended() &&
+                         request.auth.uid == pUid &&
+                         incoming().keys().hasAll(['eventId', 'userId', 'username', 'fullName', 'joinedAt']) &&
+                         incoming().keys().hasOnly(['eventId', 'userId', 'username', 'fullName', 'photoUrl', 'joinedAt']) &&
+                         incoming().eventId == eventId && incoming().userId == pUid &&
+                         isValidUsernameKey(incoming().username) &&
+                         incoming().fullName is string && incoming().fullName.size() >= 2 && incoming().fullName.size() <= 80 &&
+                         (!('photoUrl' in incoming()) || (incoming().photoUrl is string && incoming().photoUrl.size() <= 500)) &&
+                         incoming().joinedAt is timestamp && incoming().joinedAt <= request.time &&
+                         existsAfter(/databases/$(database)/documents/events/$(eventId));
+        allow update: if false;
+        allow delete: if (isSignedIn() && request.auth.uid == pUid) || isAdmin();
+      }
+    }
+
+    // ---------- 9. peer quizzes ----------
+    // Questions are public. ANSWERS live in keys/main, readable only by the creator or people who already took the quiz.
+    // Scores are worked out on the phone from the stored answers, so nobody can post a fake score.
+    match /quizzes/{quizId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(quizId) && isNotSuspended() &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().institutionId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.institutionId &&
+                       existsAfter(/databases/$(database)/documents/quizzes/$(quizId)/keys/main) &&
+                       incoming().keys().hasAll(['title', 'course', 'scope', 'institutionId', 'creatorId', 'creatorName', 'creatorUsername', 'questionCount', 'questions', 'timeLimitSec', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'course', 'scope', 'institutionId', 'creatorId', 'creatorName', 'creatorUsername', 'creatorPhotoUrl', 'bannerDriveFileId', 'bannerUrl', 'bannerMimeType', 'questionCount', 'questions', 'timeLimitSec', 'createdAt', 'updatedAt']) &&
+                       isValidQuiz(incoming());
+      allow update: if isAdmin();
+      allow delete: if (isSignedIn() && existing().creatorId == request.auth.uid) || isAdmin();
+
+      match /keys/{keyId} {
+        allow get: if isSignedIn() && keyId == 'main' &&
+                      (isAdmin() ||
+                       get(/databases/$(database)/documents/quizzes/$(quizId)).data.creatorId == request.auth.uid ||
+                       exists(/databases/$(database)/documents/quizzes/$(quizId)/attempts/$(request.auth.uid)));
+        allow list: if false;
+        allow create: if isSignedIn() && keyId == 'main' &&
+                         existsAfter(/databases/$(database)/documents/quizzes/$(quizId)) &&
+                         getAfter(/databases/$(database)/documents/quizzes/$(quizId)).data.creatorId == request.auth.uid &&
+                         incoming().keys().hasAll(['answers']) &&
+                         incoming().keys().hasOnly(['answers', 'explanations']) &&
+                         incoming().answers is list &&
+                         incoming().answers.size() == getAfter(/databases/$(database)/documents/quizzes/$(quizId)).data.questionCount &&
+                         (!('explanations' in incoming()) ||
+                          (incoming().explanations is list &&
+                           incoming().explanations.size() == getAfter(/databases/$(database)/documents/quizzes/$(quizId)).data.questionCount));
+        allow update: if false;
+        allow delete: if isAdmin() ||
+                         (isSignedIn() && get(/databases/$(database)/documents/quizzes/$(quizId)).data.creatorId == request.auth.uid);
+      }
+
+      match /attempts/{attemptUid} {
+        allow get: if isSignedIn() &&
+                      (request.auth.uid == attemptUid || isAdmin() ||
+                       get(/databases/$(database)/documents/quizzes/$(quizId)).data.creatorId == request.auth.uid);
+        allow list: if isSignedIn() &&
+                       (isAdmin() ||
+                        get(/databases/$(database)/documents/quizzes/$(quizId)).data.creatorId == request.auth.uid ||
+                        exists(/databases/$(database)/documents/quizzes/$(quizId)/attempts/$(request.auth.uid)));
+        allow create: if isSignedIn() && isValidId(attemptUid) && isNotSuspended() &&
+                         request.auth.uid == attemptUid &&
+                         get(/databases/$(database)/documents/quizzes/$(quizId)).data.creatorId != request.auth.uid &&
+                         incoming().keys().hasAll(['quizId', 'userId', 'username', 'fullName', 'answers', 'durationSec', 'createdAt']) &&
+                         incoming().keys().hasOnly(['quizId', 'userId', 'username', 'fullName', 'photoUrl', 'answers', 'durationSec', 'createdAt']) &&
+                         incoming().quizId == quizId && incoming().userId == attemptUid &&
+                         isValidUsernameKey(incoming().username) &&
+                         incoming().fullName is string && incoming().fullName.size() >= 2 && incoming().fullName.size() <= 80 &&
+                         (!('photoUrl' in incoming()) || (incoming().photoUrl is string && incoming().photoUrl.size() <= 500)) &&
+                         incoming().answers is list &&
+                         incoming().answers.size() == get(/databases/$(database)/documents/quizzes/$(quizId)).data.questionCount &&
+                         incoming().durationSec is int && incoming().durationSec >= 0 && incoming().durationSec <= 7200 &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // ---------- 10. reports (only the admin can read or act on them) ----------
+    // One report per person per item: the document id is "<reporterUid>_<targetId>".
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && (resource == null || isAdmin() || resource.data.reporterId == request.auth.uid);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() && isValidId(reportId) && isNotSuspended() &&
+                       incoming().keys().hasAll(['targetType', 'targetId', 'targetPath', 'targetOwnerId', 'targetPreview', 'reason', 'reporterId', 'reporterUsername', 'institutionId', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['targetType', 'targetId', 'targetPath', 'targetOwnerId', 'targetPreview', 'reason', 'reporterId', 'reporterUsername', 'institutionId', 'status', 'createdAt']) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().targetId is string && isValidId(incoming().targetId) &&
+                       reportId == request.auth.uid + '_' + incoming().targetId &&
+                       incoming().targetType in ['post', 'comment', 'quiz', 'group_message'] &&
+                       incoming().targetPath is string &&
+                       (
+                         (incoming().targetType == 'post' && incoming().targetPath == 'posts/' + incoming().targetId) ||
+                         (incoming().targetType == 'quiz' && incoming().targetPath == 'quizzes/' + incoming().targetId) ||
+                         (incoming().targetType == 'comment' && incoming().targetPath.matches('^posts/[a-zA-Z0-9_\\-]+/comments/' + incoming().targetId + '$')) ||
+                         (incoming().targetType == 'group_message' && incoming().targetPath.matches('^study_groups/[a-zA-Z0-9_\\-]+/messages/' + incoming().targetId + '$'))
+                       ) &&
+                       incoming().targetOwnerId is string && incoming().targetOwnerId.size() <= 128 &&
+                       incoming().targetOwnerId != request.auth.uid &&
+                       incoming().targetPreview is string && incoming().targetPreview.size() <= 120 &&
+                       incoming().reason in ['Spam', 'Inappropriate Content', 'Wrong/Harmful Info', 'Harassment', 'Plagiarism'] &&
+                       isValidUsernameKey(incoming().reporterUsername) &&
+                       isValidSlug(incoming().institutionId) &&
+                       incoming().status == 'open' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+      allow update: if isAdmin() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt', 'action']) &&
+                       incoming().status in ['resolved', 'dismissed'] &&
+                       incoming().action in ['deleted', 'deleted_and_suspended', 'dismissed'] &&
+                       incoming().resolvedAt is timestamp && incoming().resolvedAt <= request.time;
+      allow delete: if isAdmin();
+    }
+
+    // ---------- 11. alumni association requests ----------
+    // One request per person (document id = user id). Reviewed by the admin or the ambassador of that institution.
+    match /alumni_requests/{requesterUid} {
+      allow get: if isSignedIn() && (request.auth.uid == requesterUid || isAdmin() ||
+                    (resource != null && isAmbassadorFor(resource.data.institutionId)));
+      allow list: if isSignedIn() && (isAdmin() || isAmbassadorFor(resource.data.institutionId));
+      allow create: if isSignedIn() && isValidId(requesterUid) && isNotSuspended() &&
+                       request.auth.uid == requesterUid &&
+                       incoming().keys().hasAll(['userId', 'username', 'fullName', 'institutionId', 'institutionName', 'category', 'level', 'yearOfAdmission', 'institutionType', 'note', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'fullName', 'photoUrl', 'institutionId', 'institutionName', 'category', 'level', 'yearOfAdmission', 'institutionType', 'note', 'status', 'createdAt']) &&
+                       incoming().userId == requesterUid &&
+                       incoming().institutionId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.institutionId &&
+                       isValidUsernameKey(incoming().username) &&
+                       incoming().fullName is string && incoming().fullName.size() >= 2 && incoming().fullName.size() <= 80 &&
+                       (!('photoUrl' in incoming()) || (incoming().photoUrl is string && incoming().photoUrl.size() <= 500)) &&
+                       incoming().institutionName is string && incoming().institutionName.size() <= 120 &&
+                       incoming().category in ['alumni', 'lecturer', 'professor'] &&
+                       isValidLevel(incoming().level) &&
+                       incoming().yearOfAdmission is string && incoming().yearOfAdmission.size() == 4 &&
+                       incoming().institutionType in ['University', 'Polytechnic', 'College', 'Other'] &&
+                       incoming().note is string && incoming().note.size() <= 200 &&
+                       incoming().status == 'pending' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if isSignedIn() && (isAdmin() || isAmbassadorFor(existing().institutionId)) &&
+                       existing().status == 'pending' &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAt', 'decidedBy']) &&
+                       incoming().status in ['approved', 'rejected'] &&
+                       incoming().decidedAt is timestamp && incoming().decidedAt <= request.time &&
+                       incoming().decidedBy == request.auth.uid;
+      allow delete: if isSignedIn() &&
+                       ((request.auth.uid == requesterUid && existing().status == 'pending') ||
+                        isAdmin() || isAmbassadorFor(existing().institutionId));
+    }
+  }
+}
